@@ -59,6 +59,7 @@ public class MainActivity extends Activity {
     private LinearLayout setupPanel;
     private LinearLayout menuBar;
     private LinearLayout touchpadOverlay;
+    private TextView refreshBanner;
     private Button showMenuBtn;
     private Button micBtn;
     private Button padBtn;
@@ -71,6 +72,10 @@ public class MainActivity extends Activity {
     private String pendingApkUrl = null;
     private float lastTouchX = 0f;
     private float lastTouchY = 0f;
+    private float pullStartY = 0f;
+    private boolean isPulling = false;
+    private float currentPullOffset = 0f;
+    private long lastUpdateCheckMs = 0L;
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -96,6 +101,16 @@ public class MainActivity extends Activity {
         contentArea.addView(webView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
+
+        refreshBanner = buildRefreshBanner();
+        FrameLayout.LayoutParams refLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        refLp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+        refLp.topMargin = (int) (12 * getResources().getDisplayMetrics().density);
+        contentArea.addView(refreshBanner, refLp);
+
+        setupPullToRefresh();
 
         setupPanel = buildSetupPanel();
         contentArea.addView(setupPanel, new FrameLayout.LayoutParams(
@@ -149,6 +164,7 @@ public class MainActivity extends Activity {
                 if (webView.getVisibility() == View.VISIBLE && statusText.getText().toString().startsWith("Connecting")) {
                     setupPanel.setVisibility(View.GONE);
                 }
+                hideRefreshBannerSoon();
             }
 
             @Override
@@ -187,12 +203,108 @@ public class MainActivity extends Activity {
             urlInput.setText(savedUrl);
             loadUrlSafely(savedUrl);
         }
+        lastUpdateCheckMs = System.currentTimeMillis();
         checkForUpdates(false);
 
         refreshMicButton();
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MIC);
         }
+    }
+
+    private TextView buildRefreshBanner() {
+        float d = getResources().getDisplayMetrics().density;
+        TextView tv = new TextView(this);
+        tv.setText("Pull down to refresh");
+        tv.setTextColor(Color.parseColor("#e2e8f0"));
+        tv.setTextSize(12);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(Color.parseColor("#1e293b"));
+        bg.setCornerRadius(20 * d);
+        bg.setStroke((int) (1 * d), Color.parseColor("#3b82f6"));
+        tv.setBackground(bg);
+        int hp = (int) (16 * d);
+        int vp = (int) (8 * d);
+        tv.setPadding(hp, vp, hp, vp);
+        tv.setVisibility(View.GONE);
+        return tv;
+    }
+
+    private void hideRefreshBannerSoon() {
+        if (refreshBanner != null && refreshBanner.getVisibility() == View.VISIBLE) {
+            refreshBanner.postDelayed(() -> {
+                if (!isPulling) {
+                    refreshBanner.setVisibility(View.GONE);
+                }
+            }, 600);
+        }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private void setupPullToRefresh() {
+        float d = getResources().getDisplayMetrics().density;
+        float triggerPx = 95 * d;
+        float maxPullPx = 180 * d;
+        float slopPx = 16 * d;
+
+        webView.setOnTouchListener((v, event) -> {
+            if (touchpadOverlay.getVisibility() == View.VISIBLE) {
+                return false;
+            }
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    pullStartY = event.getRawY();
+                    isPulling = false;
+                    currentPullOffset = 0f;
+                    break;
+                case MotionEvent.ACTION_MOVE:
+                    float dy = event.getRawY() - pullStartY;
+                    if (!isPulling && webView.getScrollY() == 0 && dy > slopPx) {
+                        isPulling = true;
+                        refreshBanner.setVisibility(View.VISIBLE);
+                    }
+                    if (isPulling) {
+                        if (dy <= 0) {
+                            currentPullOffset = 0f;
+                            webView.setTranslationY(0f);
+                            refreshBanner.setVisibility(View.GONE);
+                            isPulling = false;
+                            return false;
+                        }
+                        float damped = (float) (Math.pow(dy, 0.78) * 1.45);
+                        currentPullOffset = Math.min(maxPullPx, damped);
+                        webView.setTranslationY(currentPullOffset);
+                        refreshBanner.setTranslationY(Math.max(0f, currentPullOffset * 0.35f - 10 * d));
+                        if (currentPullOffset >= triggerPx) {
+                            refreshBanner.setText("Release to refresh");
+                        } else {
+                            refreshBanner.setText("Pull down to refresh");
+                        }
+                        return true;
+                    }
+                    break;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    if (isPulling) {
+                        boolean shouldRefresh = currentPullOffset >= triggerPx;
+                        isPulling = false;
+                        webView.animate().translationY(0f).setDuration(220).start();
+                        refreshBanner.animate().translationY(0f).setDuration(220).start();
+                        if (shouldRefresh) {
+                            refreshBanner.setText("Refreshing...");
+                            webView.reload();
+                            checkForUpdates(false);
+                            hideRefreshBannerSoon();
+                        } else {
+                            refreshBanner.setVisibility(View.GONE);
+                        }
+                        currentPullOffset = 0f;
+                        return true;
+                    }
+                    break;
+            }
+            return false;
+        });
     }
 
     private Button makePillButton(String text, String bgHex, String fgHex) {
