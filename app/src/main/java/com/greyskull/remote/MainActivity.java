@@ -1,0 +1,749 @@
+package com.greyskull.remote;
+
+import android.Manifest;
+import android.annotation.SuppressLint;
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.net.http.SslError;
+import android.os.Build;
+import android.os.Bundle;
+import android.provider.Settings;
+import android.text.InputType;
+import android.util.Base64;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.inputmethod.InputMethodManager;
+import android.webkit.PermissionRequest;
+import android.webkit.SslErrorHandler;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+
+public class MainActivity extends Activity {
+    private static final String PREFS = "greyskull_remote_cfg";
+    private static final String KEY_URL_OBF = "endpoint_b64";
+    private static final int REQ_MIC = 1001;
+
+    private WebView webView;
+    private LinearLayout setupPanel;
+    private LinearLayout menuBar;
+    private LinearLayout touchpadOverlay;
+    private Button showMenuBtn;
+    private Button micBtn;
+    private Button padBtn;
+    private TextView statusText;
+    private EditText urlInput;
+    private Button connectBtn;
+    private Button retryBtn;
+    private Button updateBtn;
+    private String configuredHost = "";
+    private String pendingApkUrl = null;
+    private float lastTouchX = 0f;
+    private float lastTouchY = 0f;
+
+    @SuppressLint("SetJavaScriptEnabled")
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Color.parseColor("#0b0f17"));
+
+        LinearLayout mainCol = new LinearLayout(this);
+        mainCol.setOrientation(LinearLayout.VERTICAL);
+
+        menuBar = buildMenuBar();
+        mainCol.addView(menuBar, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        FrameLayout contentArea = new FrameLayout(this);
+        webView = new WebView(this);
+        webView.setBackgroundColor(Color.parseColor("#0b0f17"));
+        webView.setFocusable(true);
+        webView.setFocusableInTouchMode(true);
+        contentArea.addView(webView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+
+        setupPanel = buildSetupPanel();
+        contentArea.addView(setupPanel, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+
+        touchpadOverlay = buildTouchpadOverlay();
+        touchpadOverlay.setVisibility(View.GONE);
+        FrameLayout.LayoutParams padLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                (int) (220 * getResources().getDisplayMetrics().density));
+        padLp.gravity = Gravity.BOTTOM;
+        contentArea.addView(touchpadOverlay, padLp);
+
+        mainCol.addView(contentArea, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0, 1f));
+
+        root.addView(mainCol, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+
+        showMenuBtn = makePillButton("Menu", "#1e293b", "#e2e8f0");
+        showMenuBtn.setVisibility(View.GONE);
+        showMenuBtn.setOnClickListener(v -> {
+            menuBar.setVisibility(View.VISIBLE);
+            showMenuBtn.setVisibility(View.GONE);
+        });
+        FrameLayout.LayoutParams fabLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        fabLp.gravity = Gravity.TOP | Gravity.END;
+        int m = (int) (10 * getResources().getDisplayMetrics().density);
+        fabLp.setMargins(m, m, m, m);
+        root.addView(showMenuBtn, fabLp);
+
+        setContentView(root);
+
+        WebSettings settings = webView.getSettings();
+        settings.setJavaScriptEnabled(true);
+        settings.setDomStorageEnabled(true);
+        settings.setDatabaseEnabled(true);
+        settings.setMediaPlaybackRequiresUserGesture(false);
+        settings.setBuiltInZoomControls(false);
+        settings.setDisplayZoomControls(false);
+
+        webView.setWebViewClient(new WebViewClient() {
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                super.onPageFinished(view, url);
+                if (webView.getVisibility() == View.VISIBLE && statusText.getText().toString().startsWith("Connecting")) {
+                    setupPanel.setVisibility(View.GONE);
+                }
+            }
+
+            @Override
+            public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                super.onReceivedError(view, request, error);
+                if (request.isForMainFrame()) {
+                    CharSequence desc = error != null ? error.getDescription() : "Connection failed";
+                    showError("Could not connect: " + desc);
+                }
+            }
+
+            @Override
+            public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
+                handler.cancel();
+                showError("SSL/TLS error while connecting to GREYSKULL. Check your Tailscale HTTPS URL.");
+            }
+        });
+
+        webView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public void onPermissionRequest(final PermissionRequest request) {
+                Uri origin = request.getOrigin();
+                if (origin != null && configuredHost != null && !configuredHost.isEmpty()
+                        && configuredHost.equalsIgnoreCase(origin.getHost())) {
+                    runOnUiThread(() -> request.grant(request.getResources()));
+                } else {
+                    runOnUiThread(request::deny);
+                }
+            }
+        });
+
+        String savedUrl = loadEndpoint();
+        if (savedUrl.isEmpty()) {
+            showSetup("Connect your GREYSKULL PC (Tailscale HTTPS URL) to view the live display.");
+        } else {
+            urlInput.setText(savedUrl);
+            loadUrlSafely(savedUrl);
+        }
+        checkForUpdates(false);
+
+        refreshMicButton();
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MIC);
+        }
+    }
+
+    private Button makePillButton(String text, String bgHex, String fgHex) {
+        float d = getResources().getDisplayMetrics().density;
+        Button b = new Button(this);
+        b.setText(text);
+        b.setAllCaps(false);
+        b.setTextSize(12);
+        b.setTextColor(Color.parseColor(fgHex));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(Color.parseColor(bgHex));
+        bg.setCornerRadius(16 * d);
+        bg.setStroke((int) (1 * d), Color.parseColor("#334155"));
+        b.setBackground(bg);
+        int hp = (int) (12 * d);
+        int vp = (int) (6 * d);
+        b.setPadding(hp, vp, hp, vp);
+        b.setMinHeight(0);
+        b.setMinimumHeight(0);
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        return b;
+    }
+
+    private LinearLayout buildMenuBar() {
+        float d = getResources().getDisplayMetrics().density;
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setBackgroundColor(Color.parseColor("#111827"));
+        int pad = (int) (8 * d);
+        bar.setPadding(pad, pad, pad, pad);
+
+        HorizontalScrollView scroll = new HorizontalScrollView(this);
+        scroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+
+        int gap = (int) (8 * d);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.rightMargin = gap;
+
+        Button serverBtn = makePillButton("Server", "#1e293b", "#f8fafc");
+        serverBtn.setOnClickListener(v -> promptForEndpoint());
+        row.addView(serverBtn, lp);
+
+        Button reloadBtn = makePillButton("Reload", "#1e293b", "#f8fafc");
+        reloadBtn.setOnClickListener(v -> {
+            String saved = loadEndpoint();
+            if (saved.isEmpty()) {
+                promptForEndpoint();
+            } else {
+                loadUrlSafely(saved);
+            }
+        });
+        row.addView(reloadBtn, lp);
+
+        Button kbBtn = makePillButton("Keyboard", "#1e293b", "#f8fafc");
+        kbBtn.setOnClickListener(v -> openKeyboard());
+        row.addView(kbBtn, lp);
+
+        padBtn = makePillButton("Mouse Pad", "#1e293b", "#f8fafc");
+        padBtn.setOnClickListener(v -> toggleTouchpad());
+        row.addView(padBtn, lp);
+
+        micBtn = makePillButton("Mic", "#1e293b", "#f8fafc");
+        micBtn.setOnClickListener(v -> handleMicClick());
+        row.addView(micBtn, lp);
+
+        Button updBtn = makePillButton("Update", "#1e3a8a", "#dbeafe");
+        updBtn.setOnClickListener(v -> checkForUpdates(true));
+        row.addView(updBtn, lp);
+
+        Button hideBtn = makePillButton("Hide", "#0f172a", "#94a3b8");
+        hideBtn.setOnClickListener(v -> {
+            menuBar.setVisibility(View.GONE);
+            showMenuBtn.setVisibility(View.VISIBLE);
+        });
+        row.addView(hideBtn);
+
+        scroll.addView(row);
+        bar.addView(scroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        return bar;
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private LinearLayout buildTouchpadOverlay() {
+        float d = getResources().getDisplayMetrics().density;
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        wrap.setBackgroundColor(Color.parseColor("#E6111827"));
+        int p = (int) (10 * d);
+        wrap.setPadding(p, p, p, p);
+
+        TextView padArea = new TextView(this);
+        padArea.setText("Touchpad Area — Drag to move cursor, Tap to click");
+        padArea.setTextColor(Color.parseColor("#94a3b8"));
+        padArea.setGravity(Gravity.CENTER);
+        GradientDrawable areaBg = new GradientDrawable();
+        areaBg.setColor(Color.parseColor("#0b0f17"));
+        areaBg.setCornerRadius(12 * d);
+        areaBg.setStroke((int) (1 * d), Color.parseColor("#334155"));
+        padArea.setBackground(areaBg);
+        padArea.setOnTouchListener((v, event) -> {
+            if (event.getAction() == MotionEvent.ACTION_DOWN) {
+                lastTouchX = event.getX();
+                lastTouchY = event.getY();
+            } else if (event.getAction() == MotionEvent.ACTION_MOVE) {
+                float dx = event.getX() - lastTouchX;
+                float dy = event.getY() - lastTouchY;
+                lastTouchX = event.getX();
+                lastTouchY = event.getY();
+                webView.evaluateJavascript(
+                        "window.dispatchEvent(new CustomEvent('greyskull-mouse-move',{detail:{dx:" + dx + ",dy:" + dy + "}}));",
+                        null);
+            } else if (event.getAction() == MotionEvent.ACTION_UP) {
+                webView.evaluateJavascript(
+                        "window.dispatchEvent(new CustomEvent('greyskull-mouse-click',{detail:{button:'left'}}));",
+                        null);
+            }
+            return true;
+        });
+        wrap.addView(padArea, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        LinearLayout clicks = new LinearLayout(this);
+        clicks.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        cLp.topMargin = (int) (8 * d);
+        cLp.rightMargin = (int) (8 * d);
+        Button leftBtn = makePillButton("Left Click", "#1e293b", "#f8fafc");
+        leftBtn.setOnClickListener(v -> webView.evaluateJavascript(
+                "window.dispatchEvent(new CustomEvent('greyskull-mouse-click',{detail:{button:'left'}}));", null));
+        clicks.addView(leftBtn, cLp);
+
+        LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        rLp.topMargin = (int) (8 * d);
+        Button rightBtn = makePillButton("Right Click", "#1e293b", "#f8fafc");
+        rightBtn.setOnClickListener(v -> webView.evaluateJavascript(
+                "window.dispatchEvent(new CustomEvent('greyskull-mouse-click',{detail:{button:'right'}}));", null));
+        clicks.addView(rightBtn, rLp);
+
+        wrap.addView(clicks);
+        return wrap;
+    }
+
+    private void openKeyboard() {
+        if (webView.getVisibility() == View.VISIBLE) {
+            webView.requestFocus();
+            InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null) {
+                imm.showSoftInput(webView, InputMethodManager.SHOW_FORCED);
+            }
+        } else {
+            urlInput.requestFocus();
+            InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null) {
+                imm.showSoftInput(urlInput, InputMethodManager.SHOW_IMPLICIT);
+            }
+        }
+    }
+
+    private void toggleTouchpad() {
+        if (touchpadOverlay.getVisibility() == View.VISIBLE) {
+            touchpadOverlay.setVisibility(View.GONE);
+            padBtn.setText("Mouse Pad");
+        } else {
+            touchpadOverlay.setVisibility(View.VISIBLE);
+            padBtn.setText("Close Pad");
+        }
+    }
+
+    private void refreshMicButton() {
+        if (micBtn == null) return;
+        boolean granted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+        micBtn.setText(granted ? "Mic: ON" : "Mic: OFF");
+    }
+
+    private void handleMicClick() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MIC);
+        } else {
+            Toast.makeText(this, "Microphone permission is granted for " +
+                    (configuredHost.isEmpty() ? "your GREYSKULL server" : configuredHost), Toast.LENGTH_SHORT).show();
+            refreshMicButton();
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_MIC) {
+            refreshMicButton();
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (pendingApkUrl != null && getPackageManager().canRequestPackageInstalls()) {
+            String urlToInstall = pendingApkUrl;
+            pendingApkUrl = null;
+            downloadAndInstallApk(urlToInstall);
+        }
+    }
+
+    private LinearLayout buildSetupPanel() {
+        float d = getResources().getDisplayMetrics().density;
+        int pad = (int) (24 * d);
+
+        LinearLayout outer = new LinearLayout(this);
+        outer.setOrientation(LinearLayout.VERTICAL);
+        outer.setGravity(Gravity.CENTER);
+        outer.setBackgroundColor(Color.parseColor("#0b0f17"));
+        outer.setPadding(pad, pad, pad, pad);
+
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(pad, pad, pad, pad);
+        GradientDrawable cardBg = new GradientDrawable();
+        cardBg.setColor(Color.parseColor("#131a26"));
+        cardBg.setCornerRadius(16 * d);
+        cardBg.setStroke((int) (1 * d), Color.parseColor("#263248"));
+        card.setBackground(cardBg);
+
+        TextView title = new TextView(this);
+        title.setText("GREYSKULL Remote v" + getCurrentVersionName());
+        title.setTextColor(Color.parseColor("#f8fafc"));
+        title.setTextSize(20);
+        card.addView(title);
+
+        statusText = new TextView(this);
+        statusText.setText("Enter your encrypted Tailscale HTTPS URL:");
+        statusText.setTextColor(Color.parseColor("#94a3b8"));
+        statusText.setTextSize(14);
+        statusText.setPadding(0, (int) (8 * d), 0, (int) (16 * d));
+        card.addView(statusText);
+
+        urlInput = new EditText(this);
+        urlInput.setInputType(InputType.TYPE_TEXT_VARIATION_URI);
+        urlInput.setHint("https://greyskull.tailXXXX.ts.net");
+        urlInput.setHintTextColor(Color.parseColor("#64748b"));
+        urlInput.setTextColor(Color.parseColor("#f8fafc"));
+        urlInput.setSingleLine(true);
+        GradientDrawable inputBg = new GradientDrawable();
+        inputBg.setColor(Color.parseColor("#0b0f17"));
+        inputBg.setCornerRadius(10 * d);
+        inputBg.setStroke((int) (1 * d), Color.parseColor("#334155"));
+        urlInput.setBackground(inputBg);
+        int inPad = (int) (14 * d);
+        urlInput.setPadding(inPad, inPad, inPad, inPad);
+        card.addView(urlInput);
+
+        connectBtn = new Button(this);
+        connectBtn.setText("Connect");
+        connectBtn.setTextColor(Color.parseColor("#ffffff"));
+        GradientDrawable btnBg = new GradientDrawable();
+        btnBg.setColor(Color.parseColor("#2563eb"));
+        btnBg.setCornerRadius(10 * d);
+        connectBtn.setBackground(btnBg);
+        LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        btnLp.topMargin = (int) (16 * d);
+        connectBtn.setLayoutParams(btnLp);
+        connectBtn.setOnClickListener(v -> {
+            String url = urlInput.getText().toString().trim();
+            if (url.isEmpty()) {
+                statusText.setText("Please enter your Tailscale HTTPS URL first.");
+                statusText.setTextColor(Color.parseColor("#f87171"));
+                return;
+            }
+            if (!url.startsWith("http://") && !url.startsWith("https://")) {
+                url = "https://" + url;
+                urlInput.setText(url);
+            }
+            saveEndpoint(url);
+            loadUrlSafely(url);
+            checkForUpdates(false);
+        });
+        card.addView(connectBtn);
+
+        retryBtn = new Button(this);
+        retryBtn.setText("Retry");
+        retryBtn.setTextColor(Color.parseColor("#cbd5e1"));
+        GradientDrawable retryBg = new GradientDrawable();
+        retryBg.setColor(Color.parseColor("#1e293b"));
+        retryBg.setCornerRadius(10 * d);
+        retryBtn.setBackground(retryBg);
+        LinearLayout.LayoutParams retryLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        retryLp.topMargin = (int) (10 * d);
+        retryBtn.setLayoutParams(retryLp);
+        retryBtn.setVisibility(View.GONE);
+        retryBtn.setOnClickListener(v -> {
+            String saved = loadEndpoint();
+            if (!saved.isEmpty()) {
+                loadUrlSafely(saved);
+            }
+        });
+        card.addView(retryBtn);
+
+        updateBtn = new Button(this);
+        updateBtn.setText("Check for Updates");
+        updateBtn.setTextColor(Color.parseColor("#93c5fd"));
+        GradientDrawable updBg = new GradientDrawable();
+        updBg.setColor(Color.parseColor("#0f172a"));
+        updBg.setCornerRadius(10 * d);
+        updBg.setStroke((int) (1 * d), Color.parseColor("#1e3a8a"));
+        updateBtn.setBackground(updBg);
+        LinearLayout.LayoutParams updLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        updLp.topMargin = (int) (10 * d);
+        updateBtn.setLayoutParams(updLp);
+        updateBtn.setOnClickListener(v -> checkForUpdates(true));
+        card.addView(updateBtn);
+
+        outer.addView(card, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        return outer;
+    }
+
+    private long getCurrentVersionCode() {
+        try {
+            PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                return info.getLongVersionCode();
+            }
+            @SuppressWarnings("deprecation")
+            long code = info.versionCode;
+            return code;
+        } catch (Exception e) {
+            return 1L;
+        }
+    }
+
+    private String getCurrentVersionName() {
+        try {
+            PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
+            return info.versionName != null ? info.versionName : "2.1";
+        } catch (Exception e) {
+            return "2.1";
+        }
+    }
+
+    private String getBaseUrl(String endpoint) {
+        if (endpoint == null || endpoint.isEmpty()) return "";
+        try {
+            Uri uri = Uri.parse(endpoint);
+            if (uri.getScheme() == null || uri.getHost() == null) return "";
+            int port = uri.getPort();
+            return uri.getScheme() + "://" + uri.getHost() + (port != -1 ? ":" + port : "");
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private static final String CLOUD_UPDATE_URL =
+            "https://raw.githubusercontent.com/Adande017/greyskull-remote-android/main/app-version.json";
+
+    private void checkForUpdates(boolean userInitiated) {
+        String endpoint = urlInput != null && !urlInput.getText().toString().trim().isEmpty()
+                ? urlInput.getText().toString().trim()
+                : loadEndpoint();
+        String base = getBaseUrl(endpoint);
+        if (userInitiated) {
+            Toast.makeText(this, "Checking for updates...", Toast.LENGTH_SHORT).show();
+        }
+        new Thread(() -> {
+            String[] feeds = base.isEmpty()
+                    ? new String[]{CLOUD_UPDATE_URL}
+                    : new String[]{base + "/app-version.json", CLOUD_UPDATE_URL};
+            long currentCode = getCurrentVersionCode();
+            String lastErr = null;
+            for (String feedUrl : feeds) {
+                HttpURLConnection conn = null;
+                try {
+                    conn = (HttpURLConnection) new URL(feedUrl).openConnection();
+                    conn.setInstanceFollowRedirects(true);
+                    conn.setConnectTimeout(4000);
+                    conn.setReadTimeout(6000);
+                    conn.setRequestMethod("GET");
+                    if (conn.getResponseCode() != 200) continue;
+
+                    BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8));
+                    StringBuilder sb = new StringBuilder();
+                    String line;
+                    while ((line = br.readLine()) != null) sb.append(line);
+                    br.close();
+
+                    JSONObject json = new JSONObject(sb.toString());
+                    long remoteCode = json.optLong("versionCode", 0);
+                    String remoteName = json.optString("versionName", String.valueOf(remoteCode));
+                    String apkUrl = json.optString("apkUrl", "");
+                    if (apkUrl.startsWith("/") && !base.isEmpty()) {
+                        apkUrl = base + apkUrl;
+                    }
+                    String notes = json.optString("notes", "");
+                    if (remoteCode > currentCode && !apkUrl.isEmpty()) {
+                        String finalApkUrl = apkUrl;
+                        runOnUiThread(() -> showUpdateDialog(remoteName, notes, finalApkUrl));
+                        return;
+                    } else if (userInitiated) {
+                        runOnUiThread(() -> Toast.makeText(this, "You're on the latest version (v" + getCurrentVersionName() + ").", Toast.LENGTH_SHORT).show());
+                        return;
+                    } else {
+                        return;
+                    }
+                } catch (Exception e) {
+                    lastErr = e.getMessage();
+                } finally {
+                    if (conn != null) conn.disconnect();
+                }
+            }
+            if (userInitiated) {
+                String msg = lastErr != null ? "Update check failed: " + lastErr : "No update feed reachable.";
+                runOnUiThread(() -> Toast.makeText(this, msg, Toast.LENGTH_SHORT).show());
+            }
+        }).start();
+    }
+
+    private void showUpdateDialog(String versionName, String notes, String apkUrl) {
+        if (isFinishing()) return;
+        String msg = (notes != null && !notes.isEmpty() ? notes + "\n\n" : "")
+                + "Download and install GREYSKULL Remote v" + versionName + " now?";
+        new AlertDialog.Builder(this)
+                .setTitle("Update Available (v" + versionName + ")")
+                .setMessage(msg)
+                .setPositiveButton("Update Now", (d, w) -> startUpdateInstall(apkUrl))
+                .setNegativeButton("Later", null)
+                .show();
+    }
+
+    private void startUpdateInstall(String apkUrl) {
+        if (!getPackageManager().canRequestPackageInstalls()) {
+            pendingApkUrl = apkUrl;
+            Toast.makeText(this, "Allow 'Install unknown apps' for GREYSKULL Remote, then return.", Toast.LENGTH_LONG).show();
+            Intent permIntent = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:" + getPackageName()));
+            startActivity(permIntent);
+            return;
+        }
+        downloadAndInstallApk(apkUrl);
+    }
+
+    private void downloadAndInstallApk(String apkUrl) {
+        Toast.makeText(this, "Downloading update...", Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            HttpURLConnection conn = null;
+            try {
+                conn = (HttpURLConnection) new URL(apkUrl).openConnection();
+                conn.setConnectTimeout(8000);
+                conn.setReadTimeout(30000);
+                if (conn.getResponseCode() != 200) {
+                    int code = conn.getResponseCode();
+                    runOnUiThread(() -> Toast.makeText(this, "Download failed (HTTP " + code + ")", Toast.LENGTH_LONG).show());
+                    return;
+                }
+                File outFile = new File(getCacheDir(), "greyskull-update.apk");
+                try (InputStream in = conn.getInputStream();
+                     FileOutputStream out = new FileOutputStream(outFile)) {
+                    byte[] buf = new byte[8192];
+                    int n;
+                    while ((n = in.read(buf)) > 0) {
+                        out.write(buf, 0, n);
+                    }
+                }
+                runOnUiThread(() -> {
+                    Intent install = new Intent(Intent.ACTION_VIEW);
+                    install.setDataAndType(ApkFileProvider.getUpdateApkUri(), "application/vnd.android.package-archive");
+                    install.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(install);
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> Toast.makeText(this, "Update download error: " + e.getMessage(), Toast.LENGTH_LONG).show());
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        }).start();
+    }
+
+    private void showSetup(String msg) {
+        statusText.setText(msg);
+        statusText.setTextColor(Color.parseColor("#94a3b8"));
+        retryBtn.setVisibility(View.GONE);
+        webView.setVisibility(View.GONE);
+        setupPanel.setVisibility(View.VISIBLE);
+    }
+
+    private void showError(String msg) {
+        statusText.setText(msg);
+        statusText.setTextColor(Color.parseColor("#f87171"));
+        retryBtn.setVisibility(View.VISIBLE);
+        webView.setVisibility(View.GONE);
+        setupPanel.setVisibility(View.VISIBLE);
+    }
+
+    private void loadUrlSafely(String url) {
+        try {
+            Uri uri = Uri.parse(url);
+            configuredHost = uri.getHost() != null ? uri.getHost() : "";
+        } catch (Exception ignored) {
+            configuredHost = "";
+        }
+        statusText.setText("Connecting to " + url + "...");
+        statusText.setTextColor(Color.parseColor("#94a3b8"));
+        retryBtn.setVisibility(View.GONE);
+        setupPanel.setVisibility(View.GONE);
+        webView.setVisibility(View.VISIBLE);
+        webView.loadUrl(url);
+    }
+
+    private String loadEndpoint() {
+        SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        String b64 = prefs.getString(KEY_URL_OBF, "");
+        if (b64 == null || b64.isEmpty()) return "";
+        try {
+            return new String(Base64.decode(b64, Base64.NO_WRAP), StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private void saveEndpoint(String url) {
+        String b64 = Base64.encodeToString(url.getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(KEY_URL_OBF, b64).apply();
+    }
+
+    private void promptForEndpoint() {
+        String saved = loadEndpoint();
+        if (!saved.isEmpty()) {
+            urlInput.setText(saved);
+        }
+        showSetup("Update your Tailscale HTTPS URL or tap Connect:");
+        retryBtn.setVisibility(saved.isEmpty() ? View.GONE : View.VISIBLE);
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (webView != null && webView.getVisibility() == View.VISIBLE && webView.canGoBack()) {
+            webView.goBack();
+        } else if (setupPanel.getVisibility() == View.GONE) {
+            promptForEndpoint();
+        } else {
+            super.onBackPressed();
+        }
+    }
+}
