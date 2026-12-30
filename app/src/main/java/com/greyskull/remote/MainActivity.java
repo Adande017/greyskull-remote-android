@@ -36,6 +36,7 @@ import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -60,6 +61,7 @@ public class MainActivity extends Activity {
     private LinearLayout menuBar;
     private LinearLayout touchpadOverlay;
     private TextView refreshBanner;
+    private TextView onlineBadge;
     private Button showMenuBtn;
     private Button micBtn;
     private Button padBtn;
@@ -84,6 +86,7 @@ public class MainActivity extends Activity {
 
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.parseColor("#0b0f17"));
+        root.setFitsSystemWindows(true);
 
         LinearLayout mainCol = new LinearLayout(this);
         mainCol.setOrientation(LinearLayout.VERTICAL);
@@ -154,14 +157,17 @@ public class MainActivity extends Activity {
         settings.setDomStorageEnabled(true);
         settings.setDatabaseEnabled(true);
         settings.setMediaPlaybackRequiresUserGesture(false);
-        settings.setBuiltInZoomControls(false);
+        settings.setUseWideViewPort(true);
+        settings.setLoadWithOverviewMode(true);
+        settings.setSupportZoom(true);
+        settings.setBuiltInZoomControls(true);
         settings.setDisplayZoomControls(false);
 
         webView.setWebViewClient(new WebViewClient() {
             @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
-                if (webView.getVisibility() == View.VISIBLE && statusText.getText().toString().startsWith("Connecting")) {
+                if (webView.getVisibility() == View.VISIBLE) {
                     setupPanel.setVisibility(View.GONE);
                 }
                 hideRefreshBannerSoon();
@@ -179,7 +185,7 @@ public class MainActivity extends Activity {
             @Override
             public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
                 handler.cancel();
-                showError("SSL/TLS error while connecting to GREYSKULL. Check your Tailscale HTTPS URL.");
+                showError("SSL/TLS error while connecting. Check your HTTPS URL.");
             }
         });
 
@@ -198,12 +204,13 @@ public class MainActivity extends Activity {
 
         String savedUrl = loadEndpoint();
         if (savedUrl.isEmpty()) {
-            showSetup("Connect your GREYSKULL PC (Tailscale HTTPS URL) to view the live display.");
+            showSetup("Enter your GREYSKULL PC URL or pick an online option below.");
         } else {
             urlInput.setText(savedUrl);
             loadUrlSafely(savedUrl);
         }
         lastUpdateCheckMs = System.currentTimeMillis();
+        checkOnlineStatus();
         checkForUpdates(false);
 
         refreshMicButton();
@@ -516,13 +523,19 @@ public class MainActivity extends Activity {
 
     private LinearLayout buildSetupPanel() {
         float d = getResources().getDisplayMetrics().density;
-        int pad = (int) (24 * d);
+        int pad = (int) (18 * d);
 
         LinearLayout outer = new LinearLayout(this);
         outer.setOrientation(LinearLayout.VERTICAL);
-        outer.setGravity(Gravity.CENTER);
         outer.setBackgroundColor(Color.parseColor("#0b0f17"));
-        outer.setPadding(pad, pad, pad, pad);
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+
+        LinearLayout container = new LinearLayout(this);
+        container.setOrientation(LinearLayout.VERTICAL);
+        container.setGravity(Gravity.CENTER_HORIZONTAL);
+        container.setPadding(pad, pad, pad, pad);
 
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
@@ -533,17 +546,36 @@ public class MainActivity extends Activity {
         cardBg.setStroke((int) (1 * d), Color.parseColor("#263248"));
         card.setBackground(cardBg);
 
+        LinearLayout headerRow = new LinearLayout(this);
+        headerRow.setOrientation(LinearLayout.HORIZONTAL);
+        headerRow.setGravity(Gravity.CENTER_VERTICAL);
+
         TextView title = new TextView(this);
         title.setText("GREYSKULL Remote v" + getCurrentVersionName());
         title.setTextColor(Color.parseColor("#f8fafc"));
-        title.setTextSize(20);
-        card.addView(title);
+        title.setTextSize(19);
+        headerRow.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        onlineBadge = new TextView(this);
+        onlineBadge.setText("Checking...");
+        onlineBadge.setTextColor(Color.parseColor("#94a3b8"));
+        onlineBadge.setTextSize(11);
+        GradientDrawable badgeBg = new GradientDrawable();
+        badgeBg.setColor(Color.parseColor("#0f172a"));
+        badgeBg.setCornerRadius(12 * d);
+        badgeBg.setStroke((int) (1 * d), Color.parseColor("#334155"));
+        onlineBadge.setBackground(badgeBg);
+        int bpH = (int) (10 * d);
+        int bpV = (int) (4 * d);
+        onlineBadge.setPadding(bpH, bpV, bpH, bpV);
+        headerRow.addView(onlineBadge);
+        card.addView(headerRow);
 
         statusText = new TextView(this);
-        statusText.setText("Enter your encrypted Tailscale HTTPS URL:");
+        statusText.setText("Enter your encrypted Tailscale HTTPS URL or open an online app:");
         statusText.setTextColor(Color.parseColor("#94a3b8"));
-        statusText.setTextSize(14);
-        statusText.setPadding(0, (int) (8 * d), 0, (int) (16 * d));
+        statusText.setTextSize(13);
+        statusText.setPadding(0, (int) (8 * d), 0, (int) (14 * d));
         card.addView(statusText);
 
         urlInput = new EditText(this);
@@ -557,12 +589,13 @@ public class MainActivity extends Activity {
         inputBg.setCornerRadius(10 * d);
         inputBg.setStroke((int) (1 * d), Color.parseColor("#334155"));
         urlInput.setBackground(inputBg);
-        int inPad = (int) (14 * d);
+        int inPad = (int) (12 * d);
         urlInput.setPadding(inPad, inPad, inPad, inPad);
         card.addView(urlInput);
 
         connectBtn = new Button(this);
-        connectBtn.setText("Connect");
+        connectBtn.setText("Connect to URL");
+        connectBtn.setAllCaps(false);
         connectBtn.setTextColor(Color.parseColor("#ffffff"));
         GradientDrawable btnBg = new GradientDrawable();
         btnBg.setColor(Color.parseColor("#2563eb"));
@@ -571,12 +604,12 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        btnLp.topMargin = (int) (16 * d);
+        btnLp.topMargin = (int) (12 * d);
         connectBtn.setLayoutParams(btnLp);
         connectBtn.setOnClickListener(v -> {
             String url = urlInput.getText().toString().trim();
             if (url.isEmpty()) {
-                statusText.setText("Please enter your Tailscale HTTPS URL first.");
+                statusText.setText("Please enter a URL first, or use a quick online option below.");
                 statusText.setTextColor(Color.parseColor("#f87171"));
                 return;
             }
@@ -591,7 +624,8 @@ public class MainActivity extends Activity {
         card.addView(connectBtn);
 
         retryBtn = new Button(this);
-        retryBtn.setText("Retry");
+        retryBtn.setText("Retry Connection");
+        retryBtn.setAllCaps(false);
         retryBtn.setTextColor(Color.parseColor("#cbd5e1"));
         GradientDrawable retryBg = new GradientDrawable();
         retryBg.setColor(Color.parseColor("#1e293b"));
@@ -600,7 +634,7 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams retryLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        retryLp.topMargin = (int) (10 * d);
+        retryLp.topMargin = (int) (8 * d);
         retryBtn.setLayoutParams(retryLp);
         retryBtn.setVisibility(View.GONE);
         retryBtn.setOnClickListener(v -> {
@@ -611,8 +645,47 @@ public class MainActivity extends Activity {
         });
         card.addView(retryBtn);
 
+        TextView quickTitle = new TextView(this);
+        quickTitle.setText("Quick Online Apps");
+        quickTitle.setTextColor(Color.parseColor("#cbd5e1"));
+        quickTitle.setTextSize(13);
+        quickTitle.setPadding(0, (int) (18 * d), 0, (int) (8 * d));
+        card.addView(quickTitle);
+
+        Button dhungroBtn = new Button(this);
+        dhungroBtn.setText("Open Acharya Dhungro Pasal (Live)");
+        dhungroBtn.setAllCaps(false);
+        dhungroBtn.setTextColor(Color.parseColor("#f8fafc"));
+        GradientDrawable dhBg = new GradientDrawable();
+        dhBg.setColor(Color.parseColor("#0f766e"));
+        dhBg.setCornerRadius(10 * d);
+        dhungroBtn.setBackground(dhBg);
+        LinearLayout.LayoutParams dhLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        dhungroBtn.setLayoutParams(dhLp);
+        dhungroBtn.setOnClickListener(v -> loadUrlSafely("https://adande017.github.io/acharya-dhunro-pasal/"));
+        card.addView(dhungroBtn);
+
+        Button ghBtn = new Button(this);
+        ghBtn.setText("Open GitHub Repo");
+        ghBtn.setAllCaps(false);
+        ghBtn.setTextColor(Color.parseColor("#cbd5e1"));
+        GradientDrawable ghBg = new GradientDrawable();
+        ghBg.setColor(Color.parseColor("#1e293b"));
+        ghBg.setCornerRadius(10 * d);
+        ghBtn.setBackground(ghBg);
+        LinearLayout.LayoutParams ghLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        ghLp.topMargin = (int) (8 * d);
+        ghBtn.setLayoutParams(ghLp);
+        ghBtn.setOnClickListener(v -> loadUrlSafely("https://github.com/Adande017/greyskull-remote-android"));
+        card.addView(ghBtn);
+
         updateBtn = new Button(this);
         updateBtn.setText("Check for Updates");
+        updateBtn.setAllCaps(false);
         updateBtn.setTextColor(Color.parseColor("#93c5fd"));
         GradientDrawable updBg = new GradientDrawable();
         updBg.setColor(Color.parseColor("#0f172a"));
@@ -622,15 +695,47 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams updLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        updLp.topMargin = (int) (10 * d);
+        updLp.topMargin = (int) (12 * d);
         updateBtn.setLayoutParams(updLp);
-        updateBtn.setOnClickListener(v -> checkForUpdates(true));
+        updateBtn.setOnClickListener(v -> {
+            checkOnlineStatus();
+            checkForUpdates(true);
+        });
         card.addView(updateBtn);
 
-        outer.addView(card, new LinearLayout.LayoutParams(
+        container.addView(card, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
+        scroll.addView(container);
+        outer.addView(scroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
         return outer;
+    }
+
+    private void checkOnlineStatus() {
+        if (onlineBadge == null) return;
+        new Thread(() -> {
+            HttpURLConnection conn = null;
+            boolean online = false;
+            try {
+                conn = (HttpURLConnection) new URL(CLOUD_UPDATE_URL).openConnection();
+                conn.setConnectTimeout(3500);
+                conn.setReadTimeout(3500);
+                conn.setRequestMethod("HEAD");
+                online = conn.getResponseCode() == 200;
+            } catch (Exception ignored) {
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+            boolean isOnline = online;
+            runOnUiThread(() -> {
+                if (onlineBadge != null) {
+                    onlineBadge.setText(isOnline ? "Online" : "Offline");
+                    onlineBadge.setTextColor(Color.parseColor(isOnline ? "#4ade80" : "#f87171"));
+                }
+            });
+        }).start();
     }
 
     private long getCurrentVersionCode() {

@@ -1,6 +1,6 @@
 {
-  "versionCode": 5,
-  "versionName": "2.4",
+  "versionCode": 6,
+  "versionName": "2.5",
   "apkUrl": "https://github.com/Adande017/greyskull-remote-android/raw/main/releases/greyskull-remote.apk",
-  "notes": "Added rubber-band pull-to-refresh gesture and automatic foreground update check."
+  "notes": "Responsive layout with Android 15 safe-area insets, live Online status check, quick online links, and interactive Dashboard."
 }
