@@ -22,6 +22,7 @@ import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowInsets;
 import android.view.inputmethod.InputMethodManager;
 import android.webkit.PermissionRequest;
 import android.webkit.SslErrorHandler;
@@ -74,6 +75,8 @@ public class MainActivity extends Activity {
     private String pendingApkUrl = null;
     private float lastTouchX = 0f;
     private float lastTouchY = 0f;
+    private float touchMovedPx = 0f;
+    private float pullStartX = 0f;
     private float pullStartY = 0f;
     private boolean isPulling = false;
     private float currentPullOffset = 0f;
@@ -87,6 +90,16 @@ public class MainActivity extends Activity {
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.parseColor("#0b0f17"));
         root.setFitsSystemWindows(true);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            root.setOnApplyWindowInsetsListener((v, insets) -> {
+                android.graphics.Insets sys = insets.getInsets(
+                        WindowInsets.Type.systemBars()
+                                | WindowInsets.Type.displayCutout()
+                                | WindowInsets.Type.ime());
+                v.setPadding(sys.left, sys.top, sys.right, sys.bottom);
+                return WindowInsets.CONSUMED;
+            });
+        }
 
         LinearLayout mainCol = new LinearLayout(this);
         mainCol.setOrientation(LinearLayout.VERTICAL);
@@ -250,9 +263,10 @@ public class MainActivity extends Activity {
     @SuppressLint("ClickableViewAccessibility")
     private void setupPullToRefresh() {
         float d = getResources().getDisplayMetrics().density;
-        float triggerPx = 95 * d;
+        float triggerPx = 105 * d;
         float maxPullPx = 180 * d;
-        float slopPx = 16 * d;
+        float slopPx = 28 * d;
+        float topZonePx = 120 * d;
 
         webView.setOnTouchListener((v, event) -> {
             if (touchpadOverlay.getVisibility() == View.VISIBLE) {
@@ -260,13 +274,16 @@ public class MainActivity extends Activity {
             }
             switch (event.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
+                    pullStartX = event.getRawX();
                     pullStartY = event.getRawY();
                     isPulling = false;
                     currentPullOffset = 0f;
                     break;
                 case MotionEvent.ACTION_MOVE:
+                    float dx = Math.abs(event.getRawX() - pullStartX);
                     float dy = event.getRawY() - pullStartY;
-                    if (!isPulling && webView.getScrollY() == 0 && dy > slopPx) {
+                    boolean startedNearTop = (pullStartY - v.getTop()) <= topZonePx;
+                    if (!isPulling && startedNearTop && webView.getScrollY() == 0 && dy > slopPx && dy > dx * 1.6f) {
                         isPulling = true;
                         refreshBanner.setVisibility(View.VISIBLE);
                     }
@@ -422,18 +439,22 @@ public class MainActivity extends Activity {
             if (event.getAction() == MotionEvent.ACTION_DOWN) {
                 lastTouchX = event.getX();
                 lastTouchY = event.getY();
+                touchMovedPx = 0f;
             } else if (event.getAction() == MotionEvent.ACTION_MOVE) {
                 float dx = event.getX() - lastTouchX;
                 float dy = event.getY() - lastTouchY;
+                touchMovedPx += (float) Math.hypot(dx, dy);
                 lastTouchX = event.getX();
                 lastTouchY = event.getY();
                 webView.evaluateJavascript(
                         "window.dispatchEvent(new CustomEvent('greyskull-mouse-move',{detail:{dx:" + dx + ",dy:" + dy + "}}));",
                         null);
             } else if (event.getAction() == MotionEvent.ACTION_UP) {
-                webView.evaluateJavascript(
-                        "window.dispatchEvent(new CustomEvent('greyskull-mouse-click',{detail:{button:'left'}}));",
-                        null);
+                if (touchMovedPx < 12 * d) {
+                    webView.evaluateJavascript(
+                            "window.dispatchEvent(new CustomEvent('greyskull-mouse-click',{detail:{button:'left'}}));",
+                            null);
+                }
             }
             return true;
         });
@@ -653,7 +674,7 @@ public class MainActivity extends Activity {
         card.addView(quickTitle);
 
         Button dhungroBtn = new Button(this);
-        dhungroBtn.setText("Open Acharya Dhungro Pasal (Live)");
+        dhungroBtn.setText("Open Dhungro Pasal (greyskull.me)");
         dhungroBtn.setAllCaps(false);
         dhungroBtn.setTextColor(Color.parseColor("#f8fafc"));
         GradientDrawable dhBg = new GradientDrawable();
@@ -664,8 +685,24 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         dhungroBtn.setLayoutParams(dhLp);
-        dhungroBtn.setOnClickListener(v -> loadUrlSafely("https://adande017.github.io/acharya-dhunro-pasal/"));
+        dhungroBtn.setOnClickListener(v -> loadUrlSafely("https://greyskull.me/"));
         card.addView(dhungroBtn);
+
+        Button crdBtn = new Button(this);
+        crdBtn.setText("Open Chrome Remote Desktop");
+        crdBtn.setAllCaps(false);
+        crdBtn.setTextColor(Color.parseColor("#f8fafc"));
+        GradientDrawable crdBg = new GradientDrawable();
+        crdBg.setColor(Color.parseColor("#1d4ed8"));
+        crdBg.setCornerRadius(10 * d);
+        crdBtn.setBackground(crdBg);
+        LinearLayout.LayoutParams crdLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        crdLp.topMargin = (int) (8 * d);
+        crdBtn.setLayoutParams(crdLp);
+        crdBtn.setOnClickListener(v -> loadUrlSafely("https://remotedesktop.google.com/access"));
+        card.addView(crdBtn);
 
         Button ghBtn = new Button(this);
         ghBtn.setText("Open GitHub Repo");
@@ -703,8 +740,9 @@ public class MainActivity extends Activity {
         });
         card.addView(updateBtn);
 
+        int maxCardW = Math.min(getResources().getDisplayMetrics().widthPixels - pad * 2, (int) (520 * d));
         container.addView(card, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
+                maxCardW,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
         scroll.addView(container);
         outer.addView(scroll, new LinearLayout.LayoutParams(
@@ -814,9 +852,10 @@ public class MainActivity extends Activity {
                         apkUrl = base + apkUrl;
                     }
                     String notes = json.optString("notes", "");
+                    boolean force = json.optBoolean("forceUpdate", false);
                     if (remoteCode > currentCode && !apkUrl.isEmpty()) {
                         String finalApkUrl = apkUrl;
-                        runOnUiThread(() -> showUpdateDialog(remoteName, notes, finalApkUrl));
+                        runOnUiThread(() -> showUpdateDialog(remoteName, notes, finalApkUrl, force));
                         return;
                     } else if (userInitiated) {
                         runOnUiThread(() -> Toast.makeText(this, "You're on the latest version (v" + getCurrentVersionName() + ").", Toast.LENGTH_SHORT).show());
@@ -837,16 +876,19 @@ public class MainActivity extends Activity {
         }).start();
     }
 
-    private void showUpdateDialog(String versionName, String notes, String apkUrl) {
+    private void showUpdateDialog(String versionName, String notes, String apkUrl, boolean force) {
         if (isFinishing()) return;
         String msg = (notes != null && !notes.isEmpty() ? notes + "\n\n" : "")
                 + "Download and install GREYSKULL Remote v" + versionName + " now?";
-        new AlertDialog.Builder(this)
-                .setTitle("Update Available (v" + versionName + ")")
+        AlertDialog.Builder b = new AlertDialog.Builder(this)
+                .setTitle(force ? "Required Update (v" + versionName + ")" : "Update Available (v" + versionName + ")")
                 .setMessage(msg)
-                .setPositiveButton("Update Now", (d, w) -> startUpdateInstall(apkUrl))
-                .setNegativeButton("Later", null)
-                .show();
+                .setCancelable(!force)
+                .setPositiveButton("Update Now", (d, w) -> startUpdateInstall(apkUrl));
+        if (!force) {
+            b.setNegativeButton("Later", null);
+        }
+        b.show();
     }
 
     private void startUpdateInstall(String apkUrl) {
@@ -867,11 +909,22 @@ public class MainActivity extends Activity {
             HttpURLConnection conn = null;
             try {
                 conn = (HttpURLConnection) new URL(apkUrl).openConnection();
-                conn.setConnectTimeout(8000);
-                conn.setReadTimeout(30000);
-                if (conn.getResponseCode() != 200) {
-                    int code = conn.getResponseCode();
-                    runOnUiThread(() -> Toast.makeText(this, "Download failed (HTTP " + code + ")", Toast.LENGTH_LONG).show());
+                conn.setInstanceFollowRedirects(true);
+                conn.setConnectTimeout(10000);
+                conn.setReadTimeout(45000);
+                int code = conn.getResponseCode();
+                if (code == HttpURLConnection.HTTP_MOVED_TEMP || code == HttpURLConnection.HTTP_MOVED_PERM || code == 307 || code == 308) {
+                    String loc = conn.getHeaderField("Location");
+                    conn.disconnect();
+                    conn = (HttpURLConnection) new URL(loc).openConnection();
+                    conn.setInstanceFollowRedirects(true);
+                    conn.setConnectTimeout(10000);
+                    conn.setReadTimeout(45000);
+                    code = conn.getResponseCode();
+                }
+                if (code != 200) {
+                    int errCode = code;
+                    runOnUiThread(() -> Toast.makeText(this, "Download failed (HTTP " + errCode + ")", Toast.LENGTH_LONG).show());
                     return;
                 }
                 File outFile = new File(getCacheDir(), "greyskull-update.apk");

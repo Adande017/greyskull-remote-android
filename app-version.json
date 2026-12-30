@@ -1,6 +1,7 @@
 {
-  "versionCode": 6,
-  "versionName": "2.5",
+  "versionCode": 7,
+  "versionName": "2.6",
+  "forceUpdate": true,
   "apkUrl": "https://github.com/Adande017/greyskull-remote-android/raw/main/releases/greyskull-remote.apk",
-  "notes": "Responsive layout with Android 15 safe-area insets, live Online status check, quick online links, and interactive Dashboard."
+  "notes": "Fixed Android 15 edge-to-edge safe-area insets, stopped pull-to-refresh from hijacking touches, fixed touchpad tap vs drag, added greyskull.me & Chrome Remote Desktop quick links, and fixed redirect APK updater."
 }
