@@ -1,6 +1,6 @@
 {
   "versionCode": 4,
   "versionName": "2.3",
-  "apkUrl": "https://github.com/Adande017/greyskull-remote-android/releases/download/v2.3/greyskull-remote.apk",
+  "apkUrl": "https://github.com/Adande017/greyskull-remote-android/raw/main/releases/greyskull-remote.apk",
   "notes": "Added on-screen Menu Bar (Server, Reload, Keyboard, Mouse Pad, Mic, Update) and GitHub cloud auto-update."
 }
