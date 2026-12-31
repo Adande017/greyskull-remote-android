@@ -15,9 +15,15 @@ import android.net.Uri;
 import android.net.http.SslError;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.Settings;
+import android.speech.RecognitionListener;
+import android.speech.RecognizerIntent;
+import android.speech.SpeechRecognizer;
 import android.text.InputType;
 import android.util.Base64;
+import java.util.ArrayList;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
@@ -64,8 +70,15 @@ public class MainActivity extends Activity {
     private TextView refreshBanner;
     private TextView onlineBadge;
     private Button showMenuBtn;
+    private Button kbBtn;
     private Button micBtn;
     private Button padBtn;
+    private TextView voiceHudBanner;
+    private SpeechRecognizer speechRecognizer;
+    private boolean voiceControlActive = false;
+    private boolean keyboardVisible = false;
+    private int touchMode = 0; // 0 = Web/Host Overlay, 1 = Native Trackpad Overlay, 2 = Native Direct Overlay
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private TextView statusText;
     private EditText urlInput;
     private Button connectBtn;
@@ -137,9 +150,27 @@ public class MainActivity extends Activity {
         touchpadOverlay.setVisibility(View.GONE);
         FrameLayout.LayoutParams padLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                (int) (220 * getResources().getDisplayMetrics().density));
-        padLp.gravity = Gravity.BOTTOM;
+                ViewGroup.LayoutParams.MATCH_PARENT);
         contentArea.addView(touchpadOverlay, padLp);
+
+        voiceHudBanner = new TextView(this);
+        voiceHudBanner.setText("Voice Listening...");
+        voiceHudBanner.setTextColor(Color.parseColor("#fef2f2"));
+        voiceHudBanner.setTextSize(12);
+        GradientDrawable vBg = new GradientDrawable();
+        vBg.setColor(Color.parseColor("#CCdc2626"));
+        vBg.setCornerRadius(18 * getResources().getDisplayMetrics().density);
+        voiceHudBanner.setBackground(vBg);
+        int vhp = (int) (14 * getResources().getDisplayMetrics().density);
+        int vvp = (int) (6 * getResources().getDisplayMetrics().density);
+        voiceHudBanner.setPadding(vhp, vvp, vhp, vvp);
+        voiceHudBanner.setVisibility(View.GONE);
+        FrameLayout.LayoutParams vLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        vLp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+        vLp.bottomMargin = (int) (18 * getResources().getDisplayMetrics().density);
+        contentArea.addView(voiceHudBanner, vLp);
 
         mainCol.addView(contentArea, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -387,15 +418,15 @@ public class MainActivity extends Activity {
         });
         row.addView(reloadBtn, lp);
 
-        Button kbBtn = makePillButton("Keyboard", "#1e293b", "#f8fafc");
-        kbBtn.setOnClickListener(v -> openKeyboard());
+        kbBtn = makePillButton("KB: OFF", "#1e293b", "#f8fafc");
+        kbBtn.setOnClickListener(v -> toggleKeyboard());
         row.addView(kbBtn, lp);
 
-        padBtn = makePillButton("Mouse Pad", "#1e293b", "#f8fafc");
-        padBtn.setOnClickListener(v -> toggleTouchpad());
+        padBtn = makePillButton("Touch: Web", "#1e293b", "#f8fafc");
+        padBtn.setOnClickListener(v -> cycleTouchMode());
         row.addView(padBtn, lp);
 
-        micBtn = makePillButton("Mic", "#1e293b", "#f8fafc");
+        micBtn = makePillButton("Voice: OFF", "#1e293b", "#f8fafc");
         micBtn.setOnClickListener(v -> handleMicClick());
         row.addView(micBtn, lp);
 
@@ -422,20 +453,25 @@ public class MainActivity extends Activity {
         float d = getResources().getDisplayMetrics().density;
         LinearLayout wrap = new LinearLayout(this);
         wrap.setOrientation(LinearLayout.VERTICAL);
-        wrap.setBackgroundColor(Color.parseColor("#E6111827"));
-        int p = (int) (10 * d);
+        // Transparent full-screen layer on top of live desktop screen!
+        wrap.setBackgroundColor(Color.parseColor("#18000000"));
+        int p = (int) (8 * d);
         wrap.setPadding(p, p, p, p);
 
-        TextView padArea = new TextView(this);
-        padArea.setText("Touchpad Area — Drag to move cursor, Tap to click");
-        padArea.setTextColor(Color.parseColor("#94a3b8"));
-        padArea.setGravity(Gravity.CENTER);
-        GradientDrawable areaBg = new GradientDrawable();
-        areaBg.setColor(Color.parseColor("#0b0f17"));
-        areaBg.setCornerRadius(12 * d);
-        areaBg.setStroke((int) (1 * d), Color.parseColor("#334155"));
-        padArea.setBackground(areaBg);
+        View padArea = new View(this);
+        padArea.setBackgroundColor(Color.TRANSPARENT);
         padArea.setOnTouchListener((v, event) -> {
+            if (touchMode == 2) {
+                // Direct Touch Mode: tap exact (nx, ny) on screen
+                if (event.getAction() == MotionEvent.ACTION_UP) {
+                    float nx = Math.max(0f, Math.min(1f, event.getX() / Math.max(1f, v.getWidth())));
+                    float ny = Math.max(0f, Math.min(1f, event.getY() / Math.max(1f, v.getHeight())));
+                    webView.evaluateJavascript(
+                            "fetch('/api/input',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type:'move_abs',nx:" + nx + ",ny:" + ny + ",click:true,button:'left'})}).catch(()=>{});",
+                            null);
+                }
+                return true;
+            }
             if (event.getAction() == MotionEvent.ACTION_DOWN) {
                 lastTouchX = event.getX();
                 lastTouchY = event.getY();
@@ -464,16 +500,16 @@ public class MainActivity extends Activity {
         LinearLayout clicks = new LinearLayout(this);
         clicks.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        cLp.topMargin = (int) (8 * d);
+        cLp.topMargin = (int) (6 * d);
         cLp.rightMargin = (int) (8 * d);
-        Button leftBtn = makePillButton("Left Click", "#1e293b", "#f8fafc");
+        Button leftBtn = makePillButton("Left Click", "#CC1e293b", "#f8fafc");
         leftBtn.setOnClickListener(v -> webView.evaluateJavascript(
                 "window.dispatchEvent(new CustomEvent('greyskull-mouse-click',{detail:{button:'left'}}));", null));
         clicks.addView(leftBtn, cLp);
 
         LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        rLp.topMargin = (int) (8 * d);
-        Button rightBtn = makePillButton("Right Click", "#1e293b", "#f8fafc");
+        rLp.topMargin = (int) (6 * d);
+        Button rightBtn = makePillButton("Right Click", "#CC1e293b", "#f8fafc");
         rightBtn.setOnClickListener(v -> webView.evaluateJavascript(
                 "window.dispatchEvent(new CustomEvent('greyskull-mouse-click',{detail:{button:'right'}}));", null));
         clicks.addView(rightBtn, rLp);
@@ -482,46 +518,158 @@ public class MainActivity extends Activity {
         return wrap;
     }
 
-    private void openKeyboard() {
+    private void toggleKeyboard() {
+        keyboardVisible = !keyboardVisible;
+        if (kbBtn != null) {
+            kbBtn.setText(keyboardVisible ? "KB: ON" : "KB: OFF");
+        }
+        InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
         if (webView.getVisibility() == View.VISIBLE) {
-            webView.requestFocus();
-            InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
-            if (imm != null) {
-                imm.showSoftInput(webView, InputMethodManager.SHOW_FORCED);
+            webView.evaluateJavascript(
+                    "if(window.greyskullToggleKeyboard){window.greyskullToggleKeyboard(" + keyboardVisible + ");}",
+                    null);
+            if (keyboardVisible) {
+                webView.requestFocus();
+                if (imm != null) imm.showSoftInput(webView, InputMethodManager.SHOW_FORCED);
+            } else {
+                if (imm != null) imm.hideSoftInputFromWindow(webView.getWindowToken(), 0);
             }
         } else {
-            urlInput.requestFocus();
-            InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
-            if (imm != null) {
-                imm.showSoftInput(urlInput, InputMethodManager.SHOW_IMPLICIT);
+            if (keyboardVisible) {
+                urlInput.requestFocus();
+                if (imm != null) imm.showSoftInput(urlInput, InputMethodManager.SHOW_IMPLICIT);
+            } else {
+                if (imm != null) imm.hideSoftInputFromWindow(urlInput.getWindowToken(), 0);
             }
         }
     }
 
-    private void toggleTouchpad() {
-        if (touchpadOverlay.getVisibility() == View.VISIBLE) {
+    private void cycleTouchMode() {
+        touchMode = (touchMode + 1) % 3;
+        if (touchMode == 0) {
             touchpadOverlay.setVisibility(View.GONE);
-            padBtn.setText("Mouse Pad");
+            padBtn.setText("Touch: Web");
+            Toast.makeText(this, "Touch: Web/Host Overlay", Toast.LENGTH_SHORT).show();
+        } else if (touchMode == 1) {
+            touchpadOverlay.setVisibility(View.VISIBLE);
+            padBtn.setText("Touch: Trackpad");
+            Toast.makeText(this, "Transparent Full-Screen Trackpad ON", Toast.LENGTH_SHORT).show();
         } else {
             touchpadOverlay.setVisibility(View.VISIBLE);
-            padBtn.setText("Close Pad");
+            padBtn.setText("Touch: Direct");
+            Toast.makeText(this, "Transparent Direct Touch ON (tap exact spot)", Toast.LENGTH_SHORT).show();
         }
     }
 
     private void refreshMicButton() {
         if (micBtn == null) return;
         boolean granted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
-        micBtn.setText(granted ? "Mic: ON" : "Mic: OFF");
+        if (!granted) {
+            micBtn.setText("Voice: NO PERM");
+        } else {
+            micBtn.setText(voiceControlActive ? "Voice: ON" : "Voice: OFF");
+        }
+        if (voiceHudBanner != null) {
+            voiceHudBanner.setVisibility(voiceControlActive ? View.VISIBLE : View.GONE);
+        }
     }
 
     private void handleMicClick() {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MIC);
-        } else {
-            Toast.makeText(this, "Microphone permission is granted for " +
-                    (configuredHost.isEmpty() ? "your GREYSKULL server" : configuredHost), Toast.LENGTH_SHORT).show();
-            refreshMicButton();
+            return;
         }
+        if (voiceControlActive) {
+            stopVoiceControl();
+        } else {
+            startVoiceControl();
+        }
+    }
+
+    private void startVoiceControl() {
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            Toast.makeText(this, "Speech recognition not available on this device.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        voiceControlActive = true;
+        refreshMicButton();
+        if (voiceHudBanner != null) {
+            voiceHudBanner.setText("Voice ON: say 'mouse left tira', 'right', 'click gara'...");
+        }
+        beginNextListen();
+    }
+
+    private void stopVoiceControl() {
+        voiceControlActive = false;
+        mainHandler.removeCallbacksAndMessages(null);
+        if (speechRecognizer != null) {
+            try { speechRecognizer.destroy(); } catch (Exception ignored) {}
+            speechRecognizer = null;
+        }
+        refreshMicButton();
+    }
+
+    private void beginNextListen() {
+        if (!voiceControlActive || isFinishing()) return;
+        if (speechRecognizer != null) {
+            try { speechRecognizer.destroy(); } catch (Exception ignored) {}
+        }
+        speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this);
+        speechRecognizer.setRecognitionListener(new RecognitionListener() {
+            @Override public void onReadyForSpeech(Bundle params) {
+                if (voiceHudBanner != null) voiceHudBanner.setText("Listening... (left / right / up / down / click gara)");
+            }
+            @Override public void onBeginningOfSpeech() {}
+            @Override public void onRmsChanged(float rmsdB) {}
+            @Override public void onBufferReceived(byte[] buffer) {}
+            @Override public void onEndOfSpeech() {}
+            @Override public void onError(int error) {
+                if (voiceControlActive) {
+                    mainHandler.postDelayed(() -> beginNextListen(), 450);
+                }
+            }
+            @Override public void onResults(Bundle results) {
+                ArrayList<String> matches = results != null ? results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) : null;
+                if (matches != null && !matches.isEmpty()) {
+                    String spoken = matches.get(0);
+                    dispatchVoiceToHost(spoken);
+                }
+                if (voiceControlActive) {
+                    mainHandler.postDelayed(() -> beginNextListen(), 250);
+                }
+            }
+            @Override public void onPartialResults(Bundle partialResults) {}
+            @Override public void onEvent(int eventType, Bundle params) {}
+        });
+        Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+        intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3);
+        intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false);
+        try {
+            speechRecognizer.startListening(intent);
+        } catch (Exception e) {
+            Toast.makeText(this, "Mic start error: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+            stopVoiceControl();
+        }
+    }
+
+    private void dispatchVoiceToHost(String spoken) {
+        if (spoken == null || spoken.trim().isEmpty()) return;
+        String clean = spoken.trim();
+        if (voiceHudBanner != null) {
+            voiceHudBanner.setText("Heard: \"" + clean + "\"");
+        }
+        String jsQuoted = JSONObject.quote(clean);
+        webView.evaluateJavascript(
+                "if(window.greyskullVoiceCommand){window.greyskullVoiceCommand(" + jsQuoted + ");}"
+                        + "else{fetch('/api/voice',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:" + jsQuoted + "})}).catch(()=>{});}",
+                null);
+    }
+
+    @Override
+    protected void onDestroy() {
+        stopVoiceControl();
+        super.onDestroy();
     }
 
     @Override
@@ -672,6 +820,27 @@ public class MainActivity extends Activity {
         quickTitle.setTextSize(13);
         quickTitle.setPadding(0, (int) (18 * d), 0, (int) (8 * d));
         card.addView(quickTitle);
+
+        Button localPcBtn = new Button(this);
+        localPcBtn.setText("Connect Live PC Screen (192.168.10.202:8765)");
+        localPcBtn.setAllCaps(false);
+        localPcBtn.setTextColor(Color.parseColor("#ffffff"));
+        GradientDrawable pcBg = new GradientDrawable();
+        pcBg.setColor(Color.parseColor("#7c3aed"));
+        pcBg.setCornerRadius(10 * d);
+        localPcBtn.setBackground(pcBg);
+        LinearLayout.LayoutParams pcLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        pcLp.bottomMargin = (int) (8 * d);
+        localPcBtn.setLayoutParams(pcLp);
+        localPcBtn.setOnClickListener(v -> {
+            String pcUrl = "http://192.168.10.202:8765";
+            urlInput.setText(pcUrl);
+            saveEndpoint(pcUrl);
+            loadUrlSafely(pcUrl);
+        });
+        card.addView(localPcBtn);
 
         Button dhungroBtn = new Button(this);
         dhungroBtn.setText("Open Dhungro Pasal (greyskull.me)");

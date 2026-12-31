@@ -1,7 +1,7 @@
 {
-  "versionCode": 7,
-  "versionName": "2.6",
+  "versionCode": 8,
+  "versionName": "2.7",
   "forceUpdate": true,
   "apkUrl": "https://github.com/Adande017/greyskull-remote-android/raw/main/releases/greyskull-remote.apk",
-  "notes": "Fixed Android 15 edge-to-edge safe-area insets, stopped pull-to-refresh from hijacking touches, fixed touchpad tap vs drag, added greyskull.me & Chrome Remote Desktop quick links, and fixed redirect APK updater."
+  "notes": "v2.7: Live PC desktop screen output (port 8765), transparent full-screen Trackpad/Direct-Touch overlay, Chrome-Remote-style Keyboard ON/OFF toggle, and native continuous Nepali+English Voice Control (mouse left/right/up/down/click/type)."
 }
